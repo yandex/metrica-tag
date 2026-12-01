@@ -1,3 +1,4 @@
+import { cProtocol, host } from 'src/config';
 import { parse as parseJson } from 'src/utils/json';
 import { getElemCreateFunction, getRootElement } from 'src/utils/dom/dom';
 import { getGlobalStorage } from 'src/storage/global/getGlobal';
@@ -127,6 +128,7 @@ type InlineMessageProps = Partial<{
     lang: string;
     fileId: string;
     beta: boolean;
+    test: boolean;
 }>;
 
 /**
@@ -151,6 +153,7 @@ export const UTILS_KEY = '_u';
 export const UTILS_CLOSEST_KEY = 'closest';
 export const UTILS_SELECT_KEY = 'select';
 export const UTILS_GET_DATA_KEY = 'getData';
+export const UTILS_SELECTOR_TYPE_KEY = 'selectorType';
 
 export const UTILS_CHECK_STATUS_KEY = 'checkStatus';
 
@@ -159,6 +162,7 @@ const AVAILABLE_FILES = ['form', 'button', 'status'];
 
 const BETA_URL = 'https://s3.mds.yandex.net/internal-metrika-betas';
 const MAIN_URL = 'https://yastatic.net/s3/metrika';
+const FORM_SELECTOR_URL = `${cProtocol}//${host}/metrika-tags/_`;
 
 export const getResourceUrl = (
     ctx: Window,
@@ -169,14 +173,8 @@ export const getResourceUrl = (
         ['appVersion']: appVersion = '',
         ['fileId']: fileId = '',
         ['beta']: beta = false,
+        ['test']: test = false,
     } = message;
-    const validVersion = arrayJoin(
-        SPLITTER,
-        cFilter(
-            curry2(isNumber)(ctx),
-            cMap(pipe(firstArg, parseDecimalInt), appVersion.split(SPLITTER)),
-        ),
-    );
 
     if (
         !includes(fileId, AVAILABLE_FILES) ||
@@ -184,6 +182,19 @@ export const getResourceUrl = (
     ) {
         return '';
     }
+
+    if (appVersion === 'ui-projects') {
+        const fileName = test ? 'form-selector_test' : 'form-selector';
+        return `${FORM_SELECTOR_URL}/${fileName}.${lang}.js`;
+    }
+
+    const validVersion = arrayJoin(
+        SPLITTER,
+        cFilter(
+            curry2(isNumber)(ctx),
+            cMap(pipe(firstArg, parseDecimalInt), appVersion.split(SPLITTER)),
+        ),
+    );
 
     const baseUrl = beta ? BETA_URL : MAIN_URL;
     const version = validVersion ? `/${validVersion}` : '';
@@ -202,6 +213,7 @@ export const setupUtilsAndLoadScript = (
     src?: string,
     counterId = '',
     isBlockUtilsEnabled?: boolean,
+    selectorType = '',
 ) => {
     if (
         flags.CLICK_TRACKING_FEATURE ||
@@ -212,10 +224,11 @@ export const setupUtilsAndLoadScript = (
         const globalConfig = getGlobalStorage(ctx);
         const utils: Record<
             string,
-            typeof getCachedTags | Record<string, AnyFunc>
+            typeof getCachedTags | Record<string, AnyFunc> | string
         > = {};
 
         utils['getCachedTags'] = getCachedTags;
+        utils[UTILS_SELECTOR_TYPE_KEY] = selectorType;
         if (flags.SUBMIT_TRACKING_FEATURE || flags.REMOTE_CONTROL_FEATURE) {
             utils['form'] = {
                 [UTILS_CLOSEST_KEY]: bindArg(ctx, closestForm),
@@ -276,6 +289,7 @@ export const handleMessage = memo(
                 src,
                 id,
                 message['isBlockUtilsEnabled'],
+                message['fileId'],
             );
         } else if (
             message['resource'] &&

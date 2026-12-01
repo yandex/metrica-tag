@@ -5,6 +5,7 @@ import { parseDecimalInt } from 'src/utils/number/number';
 
 export const CHECK_URL_PARAM = '_ym_status-check';
 export const LANG_URL_PARAM = '_ym_lang';
+export const APP_VERSION_URL_PARAM = '_ym_app-version';
 
 export const DEFAULT_LANGUAGE = 'ru';
 
@@ -14,6 +15,7 @@ interface StatusCheckSearchParams {
     id: number;
     /** Language */
     lang: string;
+    appVersion?: string;
 }
 
 export const getStatusCheckSearchParams = memo(
@@ -24,6 +26,7 @@ export const getStatusCheckSearchParams = memo(
         return {
             id: parseDecimalInt(searchParams[CHECK_URL_PARAM] || ''),
             lang: searchParams[LANG_URL_PARAM] || DEFAULT_LANGUAGE,
+            appVersion: searchParams[APP_VERSION_URL_PARAM],
         };
     },
 );

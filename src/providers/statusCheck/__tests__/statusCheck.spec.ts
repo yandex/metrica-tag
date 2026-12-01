@@ -8,9 +8,10 @@ import {
     CHECK_URL_PARAM,
     LANG_URL_PARAM,
     DEFAULT_LANGUAGE,
+    APP_VERSION_URL_PARAM,
     getStatusCheckSearchParams,
 } from '../urlSearchParams';
-import { checkStatusRaw } from '../statusCheck';
+import { CHK_FILE_ID, CHK_STATUS_KEY, checkStatusRaw } from '../statusCheck';
 import { checkStatusFn } from '../statusCheckFn';
 
 describe('CHECK_STATUS_FEATURE', () => {
@@ -64,6 +65,18 @@ describe('CHECK_STATUS_FEATURE', () => {
         });
     });
 
+    describe('appVersionForCheck', () => {
+        it('returns ui-projects from the app version search parameter', () => {
+            const ctx = windowWithSearchParams(
+                `${locationSearchWithCheckParameter}&${APP_VERSION_URL_PARAM}=ui-projects`,
+            );
+
+            chai.expect(getStatusCheckSearchParams(ctx).appVersion).to.equal(
+                'ui-projects',
+            );
+        });
+    });
+
     describe('checkStatusRaw', () => {
         const sandbox = sinon.createSandbox();
         let setDefer: sinon.SinonStub;
@@ -109,12 +122,79 @@ describe('CHECK_STATUS_FEATURE', () => {
             sinon.assert.calledOnceWithExactly(getResourceUrlStub, ctx, {
                 ['lang']: 'ru',
                 ['fileId']: 'status',
+                ['appVersion']: undefined,
             });
             sinon.assert.calledWith(
                 setupUtilsAndLoadScriptStub,
                 ctx,
                 src,
                 counterId,
+            );
+        });
+    });
+
+    describe('checkStatusRaw / shared form-selector bundle', () => {
+        const sandbox = sinon.createSandbox();
+        let setDeferStub: sinon.SinonStub<
+            Parameters<typeof defer.setDefer>,
+            ReturnType<typeof defer.setDefer>
+        >;
+        let setupUtilsAndLoadScriptStub: sinon.SinonStub<
+            Parameters<typeof remoteControlUtils.setupUtilsAndLoadScript>,
+            ReturnType<typeof remoteControlUtils.setupUtilsAndLoadScript>
+        >;
+        let getResourceUrlStub: sinon.SinonStub<
+            Parameters<typeof remoteControlUtils.getResourceUrl>,
+            ReturnType<typeof remoteControlUtils.getResourceUrl>
+        >;
+
+        beforeEach(() => {
+            setDeferStub = sandbox.stub(defer, 'setDefer');
+            setupUtilsAndLoadScriptStub = sandbox.stub(
+                remoteControlUtils,
+                'setupUtilsAndLoadScript',
+            );
+            getResourceUrlStub = sandbox.stub(
+                remoteControlUtils,
+                'getResourceUrl',
+            );
+        });
+
+        afterEach(() => {
+            sandbox.restore();
+        });
+
+        it('passes the app version, language and status type to the loader', () => {
+            const ctx = windowWithSearchParams(
+                `?${CHECK_URL_PARAM}=${counterId}&${LANG_URL_PARAM}=en&${APP_VERSION_URL_PARAM}=ui-projects`,
+            );
+            const src =
+                'https://yastatic.net/s3/metrika-tags/_/form-selector.en.js';
+            getResourceUrlStub.returns(src);
+
+            checkStatusRaw(ctx, { id: numericCounterId, counterType: '0' });
+
+            sinon.assert.calledOnceWithExactly(getResourceUrlStub, ctx, {
+                ['lang']: 'en',
+                ['fileId']: CHK_FILE_ID,
+                ['appVersion']: 'ui-projects',
+            });
+            sinon.assert.calledOnceWithExactly(
+                setDeferStub,
+                ctx,
+                sinon.match.func,
+                0,
+                CHK_STATUS_KEY,
+            );
+            sinon.assert.notCalled(setupUtilsAndLoadScriptStub);
+            setDeferStub.yield();
+            sinon.assert.calledOnceWithExactly(
+                setupUtilsAndLoadScriptStub,
+                ctx,
+                src,
+                counterId,
+                undefined,
+                CHK_FILE_ID,
             );
         });
     });

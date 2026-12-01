@@ -1,5 +1,6 @@
 import * as chai from 'chai';
 import * as sinon from 'sinon';
+import { cProtocol, host } from 'src/config';
 import { yaNamespace } from 'src/const';
 import { metrikaNamespace } from 'src/storage/global/global';
 import * as functionUtils from 'src/utils/function/bind/bind';
@@ -130,7 +131,7 @@ describe('getResourceUrl', () => {
     });
 
     it('Only allowed ids', () => {
-        ['button', 'form'].forEach((fileId) => {
+        ['button', 'form', 'status'].forEach((fileId) => {
             chai.expect(
                 remoteControl.getResourceUrl(ctx, {
                     lang: 'ru',
@@ -148,6 +149,32 @@ describe('getResourceUrl', () => {
                 fileId: '',
             }),
         ).to.eq('');
+    });
+
+    describe('shared form-selector bundle', () => {
+        it('loads the production bundle when test is false', () => {
+            chai.expect(
+                remoteControl.getResourceUrl(ctx, {
+                    lang: 'ru',
+                    appVersion: 'ui-projects',
+                    fileId: 'button',
+                    test: false,
+                }),
+            ).to.eq(`${cProtocol}//${host}/metrika-tags/_/form-selector.ru.js`);
+        });
+
+        it('loads the testing bundle when test is true', () => {
+            chai.expect(
+                remoteControl.getResourceUrl(ctx, {
+                    lang: 'ru',
+                    appVersion: 'ui-projects',
+                    fileId: 'button',
+                    test: true,
+                }),
+            ).to.eq(
+                `${cProtocol}//${host}/metrika-tags/_/form-selector_test.ru.js`,
+            );
+        });
     });
 
     it('Validate version', () => {

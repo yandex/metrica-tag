@@ -1,12 +1,15 @@
 import * as chai from 'chai';
 import * as sinon from 'sinon';
+import { cProtocol, host } from 'src/config';
 
 import {
     remoteControl,
+    UTILS_CHECK_STATUS_KEY,
     UTILS_CLOSEST_KEY,
     UTILS_GET_DATA_KEY,
     UTILS_KEY,
     UTILS_SELECT_KEY,
+    UTILS_SELECTOR_TYPE_KEY,
 } from 'src/providers/remoteControl/remoteControl';
 import * as events from 'src/utils/events/events';
 import * as domUtils from 'src/utils/dom/loadScript';
@@ -128,5 +131,94 @@ describe('remoteControl / inline', () => {
             sinon.match.func,
         );
         checkUtils('button');
+    });
+
+    it('loads the shared button bundle after registering its utils and type', () => {
+        remoteControl(windowStub);
+        eventHandlerOn.yield({
+            origin: metrikaOrigin,
+            data: JSON.stringify({
+                id: 'shared-button',
+                action: 'appendremote',
+                inline: true,
+                lang: 'ru',
+                appVersion: 'ui-projects',
+                fileId: 'button',
+            }),
+        } as MessageEvent<string>);
+
+        const registerUtils = setValSpy.withArgs(
+            UTILS_KEY,
+            sinon.match.has(UTILS_SELECTOR_TYPE_KEY, 'button'),
+        );
+        sinon.assert.calledOnce(registerUtils);
+        sinon.assert.calledOnceWithExactly(
+            loadScriptStub,
+            windowStub,
+            `${cProtocol}//${host}/metrika-tags/_/form-selector.ru.js`,
+            sinon.match.func,
+        );
+        sinon.assert.callOrder(registerUtils, loadScriptStub);
+        checkUtils('button');
+    });
+
+    it('loads the shared form bundle after registering its utils and type', () => {
+        remoteControl(windowStub);
+        eventHandlerOn.yield({
+            origin: metrikaOrigin,
+            data: JSON.stringify({
+                id: 'shared-form',
+                action: 'appendremote',
+                inline: true,
+                lang: 'ru',
+                appVersion: 'ui-projects',
+                fileId: 'form',
+            }),
+        } as MessageEvent<string>);
+
+        const registerUtils = setValSpy.withArgs(
+            UTILS_KEY,
+            sinon.match.has(UTILS_SELECTOR_TYPE_KEY, 'form'),
+        );
+        sinon.assert.calledOnce(registerUtils);
+        sinon.assert.calledOnceWithExactly(
+            loadScriptStub,
+            windowStub,
+            `${cProtocol}//${host}/metrika-tags/_/form-selector.ru.js`,
+            sinon.match.func,
+        );
+        sinon.assert.callOrder(registerUtils, loadScriptStub);
+        checkUtils('form');
+    });
+
+    it('loads the shared status bundle after registering its utils and type', () => {
+        remoteControl(windowStub);
+        eventHandlerOn.yield({
+            origin: metrikaOrigin,
+            data: JSON.stringify({
+                id: 'shared-status',
+                action: 'appendremote',
+                inline: true,
+                lang: 'ru',
+                appVersion: 'ui-projects',
+                fileId: 'status',
+            }),
+        } as MessageEvent<string>);
+
+        const registerUtils = setValSpy.withArgs(
+            UTILS_KEY,
+            sinon.match({
+                [UTILS_SELECTOR_TYPE_KEY]: 'status',
+                ['status']: { [UTILS_CHECK_STATUS_KEY]: sinon.match.func },
+            }),
+        );
+        sinon.assert.calledOnce(registerUtils);
+        sinon.assert.calledOnceWithExactly(
+            loadScriptStub,
+            windowStub,
+            `${cProtocol}//${host}/metrika-tags/_/form-selector.ru.js`,
+            sinon.match.func,
+        );
+        sinon.assert.callOrder(registerUtils, loadScriptStub);
     });
 });
