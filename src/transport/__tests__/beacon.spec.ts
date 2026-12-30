@@ -1,120 +1,239 @@
-import { assert, expect } from 'chai';
+import * as chai from 'chai';
 import * as sinon from 'sinon';
-import { FORCE_URLENCODED_KEY } from 'src/api/common';
+import { COUNTER_ID_PARAM, FORCE_URLENCODED_KEY } from 'src/api/common';
 import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions/const';
-import * as bro from 'src/utils/browser/browser';
+import type { TransportFn } from 'src/transport/types';
 import type { CounterOptions } from 'src/utils/counterOptions/types';
-import { isKnownError } from 'src/utils/errorLogger/knownError';
-import * as func from 'src/utils/function/isNativeFunction/isNativeFunction';
-import { request, useBeacon } from '../beacon';
-import type { InternalTransportOptions } from '../types';
+import { createKnownError } from 'src/utils/errorLogger/knownError';
+import * as nativeFunctionUtils from 'src/utils/function/isNativeFunction/isNativeFunction';
+import { bodyToQuery } from 'src/utils/querystring';
+import { repeat } from 'src/utils/string/repeat';
+import { URL_CHAR_LIMIT, useBeacon } from '../beacon';
 
 describe('beacon transport', () => {
-    let isNativeStub: sinon.SinonStub<any, any>;
-    let isAndroidStub: sinon.SinonStub<any, any>;
-    let beaconStub: sinon.SinonStub<any, any>;
-    const sandbox = sinon.createSandbox();
-    let ctx = {
-        navigator: {
-            sendBeacon: () => {},
-        },
-    } as unknown as Window;
     const opt: CounterOptions = {
         id: 123,
         counterType: DEFAULT_COUNTER_TYPE,
     };
-    const testUrl = 'testUrl';
-    const transportOpt = {
-        rQuery: { a: 1 },
-        rBody: 'testBody',
-    } as unknown as InternalTransportOptions;
-    const anyRequest = request;
+    const someTestUrl = 'https://mc.yandex.ru/watch/123';
+    const someTestQueryString = `${COUNTER_ID_PARAM}=${opt.id}&${FORCE_URLENCODED_KEY}=1`;
+    const someTestBody = bodyToQuery('{"a":1}');
+    const tooLongError = createKnownError('sb.tlq');
+    const androidWebViewUserAgent = '(Linux; Android; wv)';
+    const sandbox = sinon.createSandbox();
+
+    let isNativeFunctionStub: sinon.SinonStub<
+        Parameters<typeof nativeFunctionUtils.isNativeFunction>,
+        ReturnType<typeof nativeFunctionUtils.isNativeFunction>
+    >;
+
     beforeEach(() => {
-        isNativeStub = sandbox.stub(func, 'isNativeFunction');
-        isAndroidStub = sandbox.stub(bro, 'isAndroidWebView');
-        isNativeStub.returns(false);
-        isAndroidStub.returns(true);
-        beaconStub = sandbox.stub();
-        ctx = {
-            navigator: {
-                sendBeacon: beaconStub,
-            },
-        } as unknown as Window;
-    });
-    afterEach(() => {
-        sandbox.reset();
-        sandbox.restore();
-    });
-    it('checks availability in ctx', () => {
-        const result = useBeacon({} as Window, opt);
-        sinon.assert.notCalled(isNativeStub);
-        expect(result).to.be.false;
-    });
-    it('false if no beacon', () => {
-        const result = useBeacon({} as Window, opt);
-        isAndroidStub.returns(false);
-        sinon.assert.notCalled(isNativeStub);
-        expect(result).to.be.false;
-    });
-    it('checks native', () => {
-        isAndroidStub.returns(false);
-        const result = useBeacon(ctx, opt);
-        sinon.assert.calledOnce(isNativeStub);
-        expect(result).to.be.false;
-    });
-    it('checks android web view', () => {
-        isNativeStub.returns(true);
-        isAndroidStub.returns(false);
-        const result = useBeacon(ctx, opt);
-        expect(result).to.be.a('function');
-    });
-    it('checks onLine before request', (done) => {
-        const result = anyRequest(ctx, beaconStub, testUrl, transportOpt);
-        result.catch(() => {
-            sinon.assert.notCalled(beaconStub);
-            done();
-        });
-    });
-    it('reject request is sender return false', (done) => {
-        Object.assign(ctx.navigator, { onLine: true });
-        beaconStub.returns(false);
-        const result = anyRequest(ctx, beaconStub, testUrl, transportOpt);
-        result.catch(() => {
-            sinon.assert.calledWith(
-                beaconStub,
-                `${testUrl}?a=1&${FORCE_URLENCODED_KEY}=1&${transportOpt.rBody}`,
-            );
-            done();
-        });
+        isNativeFunctionStub = sandbox
+            .stub(nativeFunctionUtils, 'isNativeFunction')
+            .returns(true);
     });
 
-    it('resolve request is sender return true', (done) => {
-        Object.assign(ctx.navigator, { onLine: true });
-        beaconStub.returns(true);
-        const result = anyRequest(ctx, beaconStub, testUrl, transportOpt);
-        result.then((res) => {
-            sinon.assert.calledOnce(beaconStub);
-            expect(res).to.be.eq('');
-            done();
-        });
+    afterEach(() => {
+        sandbox.restore();
     });
-    it('rejects if query is too long', () => {
-        Object.assign(ctx.navigator, { onLine: true });
-        let rBody = '';
-        for (let i = 0; i < 2000; i += 1) {
-            rBody += '1';
-        }
-        const opts = {
-            rQuery: {},
-            rBody,
-        } as InternalTransportOptions;
-        anyRequest(ctx, beaconStub, testUrl, opts).catch((e) => {
-            sinon.assert.notCalled(beaconStub);
-            const errorMessage = e.message;
-            assert(
-                isKnownError(errorMessage),
-                `${errorMessage} is not known error`,
-            );
+
+    it('returns false in Android WebView', () => {
+        const sendBeaconStub = sandbox.stub<
+            Parameters<Navigator['sendBeacon']>,
+            ReturnType<Navigator['sendBeacon']>
+        >();
+        const ctx = {
+            navigator: {
+                userAgent: androidWebViewUserAgent,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+
+        chai.expect(useBeacon(ctx, opt)).to.eq(false);
+        sinon.assert.notCalled(isNativeFunctionStub);
+    });
+
+    it('returns false if navigator has no sendBeacon', () => {
+        const ctx = {
+            navigator: {},
+        } as unknown as Window;
+
+        chai.expect(useBeacon(ctx, opt)).to.eq(false);
+        sinon.assert.notCalled(isNativeFunctionStub);
+    });
+
+    it('returns false if sendBeacon is not native', () => {
+        const sendBeaconStub = sandbox.stub<
+            Parameters<Navigator['sendBeacon']>,
+            ReturnType<Navigator['sendBeacon']>
+        >();
+        isNativeFunctionStub.returns(false);
+        const ctx = {
+            navigator: {
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+
+        chai.expect(useBeacon(ctx, opt)).to.eq(false);
+        sinon.assert.calledOnceWithExactly(
+            isNativeFunctionStub,
+            'sendBeacon',
+            sendBeaconStub,
+        );
+    });
+
+    it('returns a transport if sendBeacon is native', () => {
+        const sendBeaconStub = sandbox.stub<
+            Parameters<Navigator['sendBeacon']>,
+            ReturnType<Navigator['sendBeacon']>
+        >();
+        const ctx = {
+            navigator: {
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+
+        chai.expect(useBeacon(ctx, opt)).to.be.a('function');
+    });
+
+    it('rejects without sending if navigator is offline', async () => {
+        const sendBeaconStub = sandbox
+            .stub<
+                Parameters<Navigator['sendBeacon']>,
+                ReturnType<Navigator['sendBeacon']>
+            >()
+            .returns(true);
+        const ctx = {
+            navigator: {
+                onLine: false,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+        const transport = useBeacon(ctx, opt) as TransportFn;
+
+        const rejection = await transport(someTestUrl, {
+            debugStack: [],
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        }).then(
+            () => chai.assert.fail('The request must be rejected'),
+            (reason: undefined) => reason,
+        );
+
+        chai.expect(rejection).to.be.undefined;
+        sinon.assert.notCalled(sendBeaconStub);
+    });
+
+    it('sends the url with the query, the force parameter and the body', async () => {
+        const sendBeaconStub = sandbox
+            .stub<
+                Parameters<Navigator['sendBeacon']>,
+                ReturnType<Navigator['sendBeacon']>
+            >()
+            .returns(true);
+        const ctx = {
+            navigator: {
+                onLine: true,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+        const transport = useBeacon(ctx, opt) as TransportFn;
+
+        const result = await transport(someTestUrl, {
+            debugStack: [],
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            rBody: someTestBody,
         });
+
+        chai.expect(result).to.eq('');
+        sinon.assert.calledOnceWithExactly(
+            sendBeaconStub,
+            `${someTestUrl}?${someTestQueryString}&${someTestBody}`,
+        );
+    });
+
+    it('sends the url without the body if rBody is not set', async () => {
+        const sendBeaconStub = sandbox
+            .stub<
+                Parameters<Navigator['sendBeacon']>,
+                ReturnType<Navigator['sendBeacon']>
+            >()
+            .returns(true);
+        const ctx = {
+            navigator: {
+                onLine: true,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+        const transport = useBeacon(ctx, opt) as TransportFn;
+
+        const result = await transport(someTestUrl, {
+            debugStack: [],
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+
+        chai.expect(result).to.eq('');
+        sinon.assert.calledOnceWithExactly(
+            sendBeaconStub,
+            `${someTestUrl}?${someTestQueryString}`,
+        );
+    });
+
+    it('rejects if sendBeacon returns false', async () => {
+        const sendBeaconStub = sandbox
+            .stub<
+                Parameters<Navigator['sendBeacon']>,
+                ReturnType<Navigator['sendBeacon']>
+            >()
+            .returns(false);
+        const ctx = {
+            navigator: {
+                onLine: true,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+        const transport = useBeacon(ctx, opt) as TransportFn;
+
+        const rejection = await transport(someTestUrl, {
+            debugStack: [],
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            rBody: someTestBody,
+        }).then(
+            () => chai.assert.fail('The request must be rejected'),
+            (reason: undefined) => reason,
+        );
+
+        chai.expect(rejection).to.be.undefined;
+        sinon.assert.calledOnceWithExactly(
+            sendBeaconStub,
+            `${someTestUrl}?${someTestQueryString}&${someTestBody}`,
+        );
+    });
+
+    it('rejects with a known error if the url is too long', async () => {
+        const sendBeaconStub = sandbox
+            .stub<
+                Parameters<Navigator['sendBeacon']>,
+                ReturnType<Navigator['sendBeacon']>
+            >()
+            .returns(true);
+        const ctx = {
+            navigator: {
+                onLine: true,
+                sendBeacon: sendBeaconStub,
+            },
+        } as unknown as Window;
+        const transport = useBeacon(ctx, opt) as TransportFn;
+
+        const rejection = await transport(someTestUrl, {
+            debugStack: [],
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            rBody: repeat('1', URL_CHAR_LIMIT),
+        }).then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(tooLongError.message);
+        sinon.assert.notCalled(sendBeaconStub);
     });
 });
