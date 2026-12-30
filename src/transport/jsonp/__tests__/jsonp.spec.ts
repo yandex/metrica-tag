@@ -1,213 +1,334 @@
 import * as chai from 'chai';
 import * as sinon from 'sinon';
-import { REQUEST_MODE_KEY } from 'src/api/watch';
+import { COUNTER_ID_PARAM, REQUEST_MODE_KEY } from 'src/api/common';
 import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions/const';
-import { InternalTransportOptions, TransportFn } from 'src/transport/types';
-import * as watchModes from 'src/transport/watchModes';
+import {
+    JSONP_TRANSPORT_ID,
+    TRANSPORTS_MAP,
+} from 'src/transport/transportsMap';
+import type { TransportFn, TransportResponse } from 'src/transport/types';
+import { WATCH_WMODE_JSONP } from 'src/transport/watchModes';
+import { cFind } from 'src/utils/array/find';
 import type { CounterOptions } from 'src/utils/counterOptions/types';
 import * as deferBase from 'src/utils/defer/base';
 import * as defer from 'src/utils/defer/defer';
-import * as domUtils from 'src/utils/dom/dom';
 import * as injectScripts from 'src/utils/dom/insertScript';
-import * as knownErrorUtils from 'src/utils/errorLogger/knownError';
-import type { AnyFunc } from 'src/utils/function/types';
-import * as numberUtils from 'src/utils/number/random';
-import * as utils from 'src/utils/promise';
+import { createKnownError } from 'src/utils/errorLogger/knownError';
+import { noop } from 'src/utils/function/noop';
+import { cKeys } from 'src/utils/object/utils';
+import { bodyToQuery } from 'src/utils/querystring';
+import { startsWith } from 'src/utils/string/startsWith';
 import { CALLBACK_PREFIX, useJsonp } from '../jsonp';
 
+type TestWindow = Window & Record<string, unknown>;
+
 describe('JSONP', () => {
-    const opt: CounterOptions = { id: 123, counterType: DEFAULT_COUNTER_TYPE };
-    const TID = parseInt(Math.random().toString().slice(3), 10);
-    const RANDOM = 42;
-    const CALLBACK_KEY = `${CALLBACK_PREFIX}${RANDOM}`;
-    const testUrl = 'testUrl';
-    const testResp = {
-        im: 'test',
+    const opt: CounterOptions = {
+        id: 123,
+        counterType: DEFAULT_COUNTER_TYPE,
     };
+    const someTestUrl = 'https://mc.yandex.ru/watch/123';
+    const someTestQueryString = `${COUNTER_ID_PARAM}=${opt.id}`;
+    const someTestBody = bodyToQuery('{"a":1}');
+    const someTestResult = { im: 'test' };
+    const debugStack = [TRANSPORTS_MAP[JSONP_TRANSPORT_ID]!.id];
+    const knownError = createKnownError(debugStack);
+    const someTimeoutId = 42;
+    const patch = sinon.createSandbox();
     const sandbox = sinon.createSandbox();
-
-    let createFn: sinon.SinonStub<any>;
-    let insertScript: sinon.SinonStub<any>;
-    let getRandom: sinon.SinonStub<any>;
-    let removeNode: sinon.SinonStub<any>;
-    let createKnownStub: sinon.SinonStub<any>;
-    let setDeferStub: sinon.SinonStub<any>;
-    let clearDeferStub: sinon.SinonStub<any>;
-    let promiseCallback: AnyFunc | null = null;
-    let win: Window;
-
-    const testWmode = (wmode: boolean) => {
-        it(`check wmode ${wmode}`, () => {
-            const watchModesStub = sandbox.stub(watchModes, 'getSrcUrl');
-            const scriptStub: { onload?: () => void } = {};
-            const transportOpt: InternalTransportOptions = {
-                wmode,
-                debugStack: [],
-            };
-
-            insertScript.returns(scriptStub);
-
-            const result = useJsonp(win, opt);
-
-            if (!result) {
-                chai.expect.fail('wrong type');
-            }
-            const resolve = sinon.stub();
-            const reject = sinon.stub();
-
-            result(testUrl, transportOpt);
-            promiseCallback!(resolve, reject);
-            const [, , query] = watchModesStub.firstCall.args;
-            chai.expect(scriptStub).to.have.property('onload');
-            chai.expect(win).to.have.property(CALLBACK_KEY);
-            chai.expect(query[REQUEST_MODE_KEY]).to.eq('5');
-            sinon.assert.calledOnce(setDeferStub);
-
-            scriptStub.onload!();
-            (win as any)[CALLBACK_KEY](testResp);
-
-            const [resp] = resolve.getCall(0).args;
-            const [, actualTid] = clearDeferStub.getCall(0).args;
-            chai.expect(resp).to.deep.eq(testResp);
-            chai.expect(win).to.not.have.property(CALLBACK_KEY);
-            chai.expect(actualTid).to.eq(TID);
-            sinon.assert.calledOnce(insertScript);
-            sinon.assert.calledOnce(removeNode.withArgs(scriptStub));
-        });
-    };
+    const removeChildStub = sandbox.stub<
+        Parameters<Node['removeChild']>,
+        ReturnType<Node['removeChild']>
+    >();
+    let insertScriptStub: sinon.SinonStub<
+        Parameters<typeof injectScripts.insertScript>,
+        ReturnType<typeof injectScripts.insertScript>
+    >;
+    let setDeferBaseStub: sinon.SinonStub<
+        Parameters<typeof deferBase.setDeferBase>,
+        ReturnType<typeof deferBase.setDeferBase>
+    >;
+    let clearDeferStub: sinon.SinonStub<
+        Parameters<typeof defer.clearDefer>,
+        ReturnType<typeof defer.clearDefer>
+    >;
 
     beforeEach(() => {
-        win = {} as Window;
-        sandbox.stub(utils, 'PolyPromise').callsFake((callback) => {
-            promiseCallback = callback;
-        });
-        removeNode = sandbox.stub(domUtils, 'removeNode');
-        getRandom = sandbox.stub(numberUtils, 'getRandom');
-        setDeferStub = sandbox.stub(deferBase, 'setDeferBase').returns(TID);
-        clearDeferStub = sandbox.stub(defer, 'clearDefer');
-        insertScript = sandbox.stub(injectScripts, 'insertScript');
-        createFn = sandbox.stub(domUtils, 'getElemCreateFunction');
-        createKnownStub = sandbox.stub(knownErrorUtils, 'createKnownError');
-
-        createFn.returns(true);
-        getRandom.returns(RANDOM);
+        insertScriptStub = patch.stub(injectScripts, 'insertScript');
+        setDeferBaseStub = patch
+            .stub(deferBase, 'setDeferBase')
+            .returns(someTimeoutId);
+        clearDeferStub = patch.stub(defer, 'clearDefer');
     });
+
     afterEach(() => {
-        promiseCallback = null;
-        sandbox.restore();
+        patch.restore();
+        sandbox.reset();
     });
-    it('calls getElemCreateFunction when check', () => {
-        createFn.returns(null);
-        const result = useJsonp(win, opt);
-        sinon.assert.calledOnce(createFn);
-        chai.expect(result).to.be.not.ok;
+
+    it('returns false if ctx has no createElement', () => {
+        const ctx = { document: {} } as unknown as TestWindow;
+
+        chai.expect(useJsonp(ctx, opt)).to.eq(false);
     });
-    it('create callback before script loading', () => {
-        const scriptStub = {};
-        const result = useJsonp(win, opt);
-        const transportOpt: InternalTransportOptions = {
+
+    it('sends the script and resolves with the callback data', async () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            rBody: someTestBody,
             wmode: true,
-            debugStack: [],
-        };
-        if (!result) {
-            chai.expect.fail('wrong type');
-        }
-        insertScript.callsFake(() => {
-            chai.expect((win as any)[CALLBACK_KEY]).to.be.ok;
-            return scriptStub;
         });
-        result(testUrl, transportOpt);
+
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        )!;
+        const callback = ctx[callbackName] as (data: TransportResponse) => void;
+        chai.expect(callback).to.be.a('function');
+        sinon.assert.calledOnceWithExactly(insertScriptStub, ctx, {
+            src: `${someTestUrl}?callback=${callbackName}&${someTestQueryString}&${REQUEST_MODE_KEY}=${WATCH_WMODE_JSONP}&${someTestBody}`,
+        });
+        sinon.assert.calledOnceWithExactly(
+            setDeferBaseStub,
+            ctx,
+            sinon.match.func,
+            10000,
+        );
+
+        script.onload!(new Event('load'));
+        callback(someTestResult);
+
+        chai.expect(await request).to.eq(someTestResult);
+        chai.expect(ctx).to.not.have.property(callbackName);
+        sinon.assert.calledWith(clearDeferStub, ctx, someTimeoutId);
+        sinon.assert.calledOnceWithExactly(removeChildStub, script);
     });
-    it('return function after check', () => {
-        const result = useJsonp(win, opt);
-        const transportOpt: InternalTransportOptions = {
+
+    it('includes the jsonp mode in the url if wmode is false', async () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
+
+        transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
             wmode: false,
-            timeOut: 0,
-            debugStack: [],
-        };
-        chai.expect(createFn.calledOnce).to.be.ok;
-        chai.expect(result).to.be.a('function');
-        if (!result) {
-            chai.expect.fail('wrong type');
-        }
+        });
 
-        const resolve = sinon.stub();
-        const reject = sinon.stub();
-        result(testUrl, transportOpt);
-        promiseCallback!(resolve, reject);
-
-        const [e] = reject.getCall(0).args;
-        chai.expect(e.message).to.eq('jp.s');
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        )!;
+        sinon.assert.calledOnceWithExactly(insertScriptStub, ctx, {
+            src: `${someTestUrl}?callback=${callbackName}&${someTestQueryString}&${REQUEST_MODE_KEY}=${WATCH_WMODE_JSONP}`,
+        });
     });
-    testWmode(true);
-    testWmode(false);
-    it('produces a verbose error message', () => {
-        const scriptStub = {} as { onerror: () => void };
-        insertScript.returns(scriptStub);
-        const resolve = sinon.stub();
-        const reject = sinon.stub();
-        const result = useJsonp(win, opt) as Exclude<
-            ReturnType<typeof useJsonp>,
-            false
-        >;
-        const debugStack = ['jso', 'n', 'p'];
 
-        result(testUrl, { debugStack });
-        promiseCallback!(resolve, reject);
+    it('creates the callback before inserting the script', () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        let callbackNameAtInsert: string | undefined;
+        insertScriptStub.callsFake(() => {
+            callbackNameAtInsert = cFind(
+                (key) => startsWith(key, CALLBACK_PREFIX),
+                cKeys(ctx),
+            );
 
-        scriptStub.onerror();
-        chai.assert(reject.called);
+            return script;
+        });
+        const transport = useJsonp(ctx, opt) as TransportFn;
 
-        const [actualDebugStack] = createKnownStub.getCall(0).args;
-        const [, actualTid] = clearDeferStub.getCall(0).args;
-        chai.expect(actualDebugStack).to.deep.eq(debugStack);
-        chai.expect(win).to.not.have.property(CALLBACK_KEY);
-        chai.expect(actualTid).to.eq(TID);
-        sinon.assert.calledOnce(removeNode.withArgs(scriptStub));
-        sinon.assert.calledOnce(setDeferStub);
+        transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+
+        sinon.assert.calledOnce(insertScriptStub);
+        chai.expect(callbackNameAtInsert).to.be.a('string');
+        chai.expect(ctx[callbackNameAtInsert!]).to.be.a('function');
     });
-    it('callaback should catch errors', () => {
-        const error = new Error('test error');
-        const scriptStub = {} as any;
-        const transportOpt: InternalTransportOptions = {
-            debugStack: [],
-        };
-        const resolve = sinon.stub();
-        const reject = sinon.stub();
-        insertScript.returns(scriptStub);
-        removeNode.throws(error);
 
-        const result = useJsonp(win, opt) as TransportFn;
-        chai.assert(resolve.notCalled);
-        chai.assert(reject.notCalled);
+    it('rejects with a known error if the script fails to load', async () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
 
-        result(testUrl, transportOpt);
-        promiseCallback!(resolve, reject);
-        scriptStub.onload();
-        (win as any)[CALLBACK_KEY](testResp);
-        chai.assert(reject.calledWith(error));
+        const errorDebugStack = ['jso', 'n', 'p'];
+
+        const request = transport(someTestUrl, {
+            debugStack: errorDebugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        )!;
+        const callback = ctx[callbackName] as (data: TransportResponse) => void;
+        chai.expect(callback).to.be.a('function');
+        script.onerror!('error');
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(
+            createKnownError(errorDebugStack).message,
+        );
+        chai.expect(ctx).to.not.have.property(callbackName);
+        sinon.assert.calledOnceWithExactly(removeChildStub, script);
+        sinon.assert.calledWith(clearDeferStub, ctx, someTimeoutId);
     });
-    it('considers edge case when server responds after timeout', () => {
-        const scriptStub = {} as Record<'onload' | 'onerror', () => void>;
-        const transportOpt: InternalTransportOptions = {
-            debugStack: [],
-        };
-        const resolve = sinon.stub();
-        const reject = sinon.stub();
-        insertScript.returns(scriptStub);
 
-        const result = useJsonp(win, opt) as TransportFn;
-        result(testUrl, transportOpt);
-        promiseCallback!(resolve, reject);
-        const [deferCtx, deferCallback, deferTimeout] =
-            setDeferStub.getCall(0).args;
-        chai.expect(deferCtx).to.equal(win);
-        chai.expect(deferTimeout).to.equal(10000);
-        deferCallback();
-        scriptStub.onload();
+    it('rejects with a known error when the timeout fires', async () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
 
-        (win as any)[CALLBACK_KEY](testResp);
-        chai.assert(resolve.called);
-        chai.expect(scriptStub).to.have.property('onload');
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        setDeferBaseStub.yield();
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+        sinon.assert.calledOnceWithExactly(removeChildStub, script);
+    });
+
+    it('rejects with jp.s if the script cannot be inserted', async () => {
+        insertScriptStub.returns(undefined);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq('jp.s');
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        );
+        chai.expect(callbackName).to.be.undefined;
+    });
+
+    it('rejects with the error thrown while removing the script', async () => {
+        const removeError = new Error('cannot remove');
+        removeChildStub.throws(removeError);
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        )!;
+        const callback = ctx[callbackName] as (data: TransportResponse) => void;
+        chai.expect(callback).to.be.a('function');
+        callback(someTestResult);
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection).to.eq(removeError);
+    });
+
+    it('keeps the timeout rejection if the response arrives after the timeout', async () => {
+        const script = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLScriptElement;
+        insertScriptStub.returns(script);
+        const ctx = {
+            Math,
+            document: { createElement: noop },
+            navigator: {},
+        } as unknown as TestWindow;
+        const transport = useJsonp(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        setDeferBaseStub.yield();
+        script.onload!(new Event('load'));
+        const callbackName = cFind(
+            (key) => startsWith(key, CALLBACK_PREFIX),
+            cKeys(ctx),
+        )!;
+        chai.expect(callbackName).to.be.a('string');
+        const callback = ctx[callbackName] as (data: TransportResponse) => void;
+        chai.expect(callback).to.be.a('function');
+        callback(someTestResult);
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+        chai.expect(ctx).to.not.have.property(callbackName);
+        sinon.assert.calledTwice(removeChildStub);
     });
 });
