@@ -1,139 +1,282 @@
 import * as chai from 'chai';
-import sinon from 'sinon';
-import * as domUtils from 'src/utils/dom/dom';
-import * as browserUtils from 'src/utils/browser/browser';
-import * as knownErrorUtils from 'src/utils/errorLogger/knownError';
-import * as deferBase from 'src/utils/defer/base';
-import * as defer from 'src/utils/defer/defer';
-import { REQUEST_MODE_KEY } from 'src/api/common';
+import * as sinon from 'sinon';
+import { COUNTER_ID_PARAM, REQUEST_MODE_KEY } from 'src/api/common';
+import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions/const';
+import {
+    IMAGE_TRANSPORT_ID,
+    TRANSPORTS_MAP,
+} from 'src/transport/transportsMap';
 import type { TransportFn } from 'src/transport/types';
 import type { CounterOptions } from 'src/utils/counterOptions/types';
-import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions/const';
-import * as wm from '../../watchModes';
+import * as deferBase from 'src/utils/defer/base';
+import * as defer from 'src/utils/defer/defer';
+import { createKnownError } from 'src/utils/errorLogger/knownError';
+import { mix } from 'src/utils/object/mix';
+import { bodyToQuery } from 'src/utils/querystring';
 import { useImage } from '../image';
 
 describe('Image', () => {
-    const ctx = {} as Window;
     const opt: CounterOptions = {
         id: 123,
         counterType: DEFAULT_COUNTER_TYPE,
     };
-    const URL = 'http://example.com';
-    const timeoutId = 123;
-    const debugStack = [1, 2, 3];
-    const knownError = Error();
-
+    const someTestUrl = 'https://mc.yandex.ru/watch/123';
+    const someTestQueryString = `${COUNTER_ID_PARAM}=${opt.id}`;
+    const someTestBody = bodyToQuery('{"a":1}');
+    const debugStack = [TRANSPORTS_MAP[IMAGE_TRANSPORT_ID]!.id];
+    const knownError = createKnownError(debugStack);
+    const someTimeoutId = 42;
+    const deferSandbox = sinon.createSandbox();
     const sandbox = sinon.createSandbox();
-    const fakeRoot: any = {
-        appendChild: sandbox.stub(),
-    };
-    const createElementFunctionStub = sandbox.stub();
-    let getCreateElementFunctionStub: sinon.SinonStub;
-    let setDeferStub: sinon.SinonStub;
-    let clearDeferStub: sinon.SinonStub;
-    let getSrcUrlStub: sinon.SinonStub;
-    let removeNodeStub: sinon.SinonStub;
-    let createKnownErrroStub: sinon.SinonStub;
+    const appendChildStub = sandbox.stub<
+        Parameters<Node['appendChild']>,
+        ReturnType<Node['appendChild']>
+    >();
+    const removeChildStub = sandbox
+        .stub<
+            Parameters<Node['removeChild']>,
+            ReturnType<Node['removeChild']>
+        >()
+        .callsFake((node) => mix(node, { parentNode: null }));
+    const createElementStub = sandbox.stub<
+        Parameters<Document['createElement']>,
+        ReturnType<Document['createElement']>
+    >();
+
+    let setDeferBaseStub: sinon.SinonStub<
+        Parameters<typeof deferBase.setDeferBase>,
+        ReturnType<typeof deferBase.setDeferBase>
+    >;
+    let clearDeferStub: sinon.SinonStub<
+        Parameters<typeof defer.clearDefer>,
+        ReturnType<typeof defer.clearDefer>
+    >;
 
     beforeEach(() => {
-        createKnownErrroStub = sandbox
-            .stub(knownErrorUtils, 'createKnownError')
-            .returns(knownError);
-        sandbox.stub(browserUtils, 'isSafari').returns(true);
-        sandbox.stub(domUtils, 'getRootElement').returns(fakeRoot);
-        getCreateElementFunctionStub = sandbox
-            .stub(domUtils, 'getElemCreateFunction')
-            .returns(createElementFunctionStub);
-        setDeferStub = sandbox
+        setDeferBaseStub = deferSandbox
             .stub(deferBase, 'setDeferBase')
-            .returns(timeoutId);
-        clearDeferStub = sandbox.stub(defer, 'clearDefer');
-        getSrcUrlStub = sandbox.stub(wm, 'getSrcUrl').returns(URL);
-        removeNodeStub = sandbox.stub(domUtils, 'removeNode');
+            .returns(someTimeoutId);
+        clearDeferStub = deferSandbox.stub(defer, 'clearDefer');
     });
 
-    const checkImageCreationAndSetup = () => {
-        const fakeImage: any = {
+    afterEach(() => {
+        deferSandbox.restore();
+        sandbox.resetHistory();
+    });
+
+    it('returns false if ctx has no createElement', () => {
+        const ctx = { document: {} } as unknown as Window;
+
+        chai.expect(useImage(ctx, opt)).to.eq(false);
+    });
+
+    it('sends the request through an image and cleans up on load', async () => {
+        const img = {
             style: {},
-        };
-        const senderUrl = 'http://exmp.com';
-        const options = {
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {
+                    appendChild: appendChildStub,
+                } as unknown as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: { vendor: 'Apple Computer, Inc.' },
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
             debugStack,
             rQuery: {
+                [COUNTER_ID_PARAM]: `${opt.id}`,
                 [REQUEST_MODE_KEY]: 'something',
-                a: 'b',
             },
-        };
-        createElementFunctionStub.returns(fakeImage);
-        const request = useImage(ctx, opt) as TransportFn;
+            rBody: someTestBody,
+        });
 
-        const requestPromise = request(senderUrl, options);
-        const [url, opts, q] = getSrcUrlStub.getCall(0).args;
-        chai.expect(url).to.equal(senderUrl);
-        chai.expect(opts).to.equal(options);
-        chai.expect(q).to.deep.equal({ a: 'b' });
-
-        sinon.assert.calledOnce(setDeferStub);
-        chai.expect(fakeImage.src).to.equal(URL);
-        chai.expect(typeof fakeImage.onerror).to.equal('function');
-        chai.expect(typeof fakeImage.onload).to.equal('function');
-        chai.expect(fakeImage.style).to.deep.equal({
+        sinon.assert.calledOnceWithExactly(
+            setDeferBaseStub,
+            ctx,
+            sinon.match.func,
+            3000,
+        );
+        chai.expect(img.src).to.eq(
+            `${someTestUrl}?${someTestQueryString}&${someTestBody}`,
+        );
+        chai.expect(img.style).to.deep.eq({
             position: 'absolute',
             visibility: 'hidden',
             width: '0px',
             height: '0px',
         });
+        sinon.assert.calledOnceWithExactly(appendChildStub, img);
 
-        sinon.assert.calledWith(fakeRoot.appendChild, fakeImage);
+        img.onload!(new Event('load'));
 
-        return { fakeImage, requestPromise };
-    };
-
-    afterEach(() => {
-        sandbox.restore();
+        chai.expect(await request).to.eq(null);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
+        sinon.assert.calledWith(clearDeferStub, ctx, someTimeoutId);
     });
 
-    it('should fail if create element function is broken', () => {
-        getCreateElementFunctionStub.returns(null);
-        chai.assert(!useImage(ctx, opt));
+    it('does not append the image or apply styling when not Safari', async () => {
+        const img = {
+            style: {},
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {
+                    appendChild: appendChildStub,
+                } as unknown as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: {},
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: {
+                [COUNTER_ID_PARAM]: `${opt.id}`,
+                [REQUEST_MODE_KEY]: 'something',
+            },
+        });
+
+        chai.expect(img.src).to.eq(`${someTestUrl}?${someTestQueryString}`);
+        chai.expect(img.style).to.deep.eq({});
+        sinon.assert.notCalled(appendChildStub);
+
+        img.onload!(new Event('load'));
+
+        chai.expect(await request).to.eq(null);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
     });
 
-    it('should resolve if onload is called', () => {
-        const { fakeImage, requestPromise } = checkImageCreationAndSetup();
-        fakeImage.onload();
+    it('rejects with a known error if the image fails to load', async () => {
+        const img = {
+            style: {},
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {} as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: {},
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
 
-        sinon.assert.calledWith(removeNodeStub, fakeImage);
-        sinon.assert.calledWith(clearDeferStub, ctx, timeoutId);
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        img.onerror!('error');
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
 
-        return requestPromise;
+        chai.expect(rejection.message).to.eq(knownError.message);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
     });
 
-    it('should fail if timeout exceeded', () => {
-        const { requestPromise } = checkImageCreationAndSetup();
-        const callback = setDeferStub.getCall(0).args[1];
-        callback();
+    it('rejects with a known error when the timeout fires', async () => {
+        const img = {
+            style: {},
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {} as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: {},
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
 
-        sinon.assert.calledWith(createKnownErrroStub, debugStack);
-        return requestPromise
-            .then(() => {
-                chai.assert(false);
-            })
-            .catch((error: Error) => {
-                chai.expect(error).to.equal(knownError);
-            });
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        setDeferBaseStub.yield();
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
     });
 
-    it('should fail if onerror is called', () => {
-        const { fakeImage, requestPromise } = checkImageCreationAndSetup();
-        fakeImage.onerror(Error());
+    it('keeps the timeout rejection if the image loads after the timeout', async () => {
+        const img = {
+            style: {},
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {} as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: {},
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
 
-        sinon.assert.calledWith(createKnownErrroStub, debugStack);
-        return requestPromise
-            .then(() => {
-                chai.assert(false);
-            })
-            .catch((error: Error) => {
-                chai.expect(error).to.equal(knownError);
-            });
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        setDeferBaseStub.yield();
+        img.onload!(new Event('load'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
+        sinon.assert.calledWith(clearDeferStub, ctx, someTimeoutId);
+    });
+
+    it('keeps the timeout rejection if the image fails after the timeout', async () => {
+        const img = {
+            style: {},
+            parentNode: { removeChild: removeChildStub },
+        } as unknown as HTMLImageElement;
+        createElementStub.returns(img);
+        const ctx = {
+            document: {
+                compatMode: 'CSS1Compat',
+                documentElement: {} as HTMLElement,
+                createElement: createElementStub,
+            },
+            navigator: {},
+        } as unknown as Window;
+        const transport = useImage(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        setDeferBaseStub.yield();
+        img.onerror!('error');
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+        sinon.assert.calledOnceWithExactly(removeChildStub, img);
     });
 });
