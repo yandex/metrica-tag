@@ -1,241 +1,367 @@
 import * as chai from 'chai';
 import * as sinon from 'sinon';
-import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions';
+import { COUNTER_ID_PARAM, REQUEST_MODE_KEY } from 'src/api/common';
+import { DEFAULT_COUNTER_TYPE } from 'src/providers/counterOptions/const';
+import { CONTENT_TYPE_HEADER } from 'src/sender/default/const';
 import type { TransportFn } from 'src/transport/types';
-import type { CounterOptions } from 'src/utils/counterOptions';
-import * as errorLogger from 'src/utils/errorLogger/handleError';
-import * as isKnownErrorUtils from 'src/utils/errorLogger/knownError';
-import * as nativeFunctionUtils from 'src/utils/function/isNativeFunction/isNativeFunction';
-import * as json from 'src/utils/json/json';
-import { SEND_METHOD_NAME, useXHR } from '..';
-
-class MockXHR {
-    private static bad = false;
-
-    private static resp: any = { test: 'hi' };
-
-    private static instance: MockXHR;
-
-    public static setBroken(bad = false) {
-        MockXHR.bad = bad;
-    }
-
-    public static getInstance() {
-        return MockXHR.instance;
-    }
-
-    public readyState?: number;
-
-    public withCredentials?: boolean;
-
-    public status?: number;
-
-    public responseText?: string;
-
-    public onreadystatechange?: (a: any) => any;
-
-    public constructor() {
-        MockXHR.instance = this;
-        this.withCredentials = false;
-    }
-
-    public setRequestHeader() {}
-
-    public open() {}
-
-    public send() {
-        this.readyState = 1;
-        this.status = 200;
-    }
-
-    public resolve() {
-        this.readyState = 4;
-        if (MockXHR.bad) {
-            Object.defineProperty(this, 'responseText', {
-                get: () => {
-                    throw new Error('1');
-                },
-            });
-        } else {
-            this.responseText = JSON.stringify(MockXHR.resp);
-        }
-        if (this.onreadystatechange) {
-            this.onreadystatechange({});
-        }
-    }
-}
+import { WATCH_WMODE_JSON } from 'src/transport/watchModes';
+import type { CounterOptions } from 'src/utils/counterOptions/types';
+import { makeHttpError } from 'src/utils/errorLogger/createError';
+import { createKnownError } from 'src/utils/errorLogger/knownError';
+import { mix } from 'src/utils/object/mix';
+import { bodyToQuery } from 'src/utils/querystring';
+import { useXHR } from '../xhr';
 
 describe('XHR', () => {
-    const opt: CounterOptions = { id: 123, counterType: DEFAULT_COUNTER_TYPE };
-    const sandbox = sinon.createSandbox();
-    const resp = {
-        test: 'hi',
+    const opt: CounterOptions = {
+        id: 123,
+        counterType: DEFAULT_COUNTER_TYPE,
     };
-    let parseStub: any;
-    let createKnownErrorStub: sinon.SinonStub;
-    beforeEach(() => {
-        createKnownErrorStub = sandbox.stub(
-            isKnownErrorUtils,
-            'createKnownError',
-        );
-        parseStub = sandbox.stub(json, 'parse');
-        sandbox
-            .stub(nativeFunctionUtils, 'isNativeFunction')
-            .callsFake((fn) => fn === SEND_METHOD_NAME);
-        sandbox.stub(errorLogger, 'handleError');
+    const someTestUrl = 'https://mc.yandex.ru/watch/123';
+    const someTestQueryString = `${COUNTER_ID_PARAM}=${opt.id}`;
+    const someTestBody = bodyToQuery('{"a":1}');
+    const someTestHeaders = {
+        [CONTENT_TYPE_HEADER]: 'application/x-www-form-urlencoded',
+    };
+    const someTestResult = { result: 'result' };
+    const someTestResponseText = JSON.stringify(someTestResult);
+    const someTestText = 'raw text';
+    const debugStack = ['x', 'h', 'r'];
+    const knownError = createKnownError(debugStack);
+    const httpError = makeHttpError({
+        status: 500,
+        statusText: 'Server Error',
+        responseText: 'oops',
     });
+    const sandbox = sinon.createSandbox();
+    const openStub = sandbox.stub<
+        Parameters<XMLHttpRequest['open']>,
+        ReturnType<XMLHttpRequest['open']>
+    >();
+    const setRequestHeaderStub = sandbox.stub<
+        Parameters<XMLHttpRequest['setRequestHeader']>,
+        ReturnType<XMLHttpRequest['setRequestHeader']>
+    >();
+    const sendStub = sandbox.stub<
+        Parameters<XMLHttpRequest['send']>,
+        ReturnType<XMLHttpRequest['send']>
+    >();
+    const xhrConstructorStub = sandbox.stub<[], XMLHttpRequest>();
+
     afterEach(() => {
-        sandbox.restore();
+        sandbox.reset();
     });
 
-    it('should check XHR in ctx', () => {
-        const checkResult = useXHR({} as Window, opt);
-        chai.expect(checkResult).to.be.not.ok;
-    });
-    it('should check XHR in ctx descriptor fail', () => {
-        const checkResult = useXHR(
-            Object.create(
-                {},
-                {
-                    XMLHttpRequest: {
-                        get() {
-                            throw new Error('Broken xhr');
-                        },
-                    },
-                },
-            ) as unknown as Window,
-            opt,
-        );
-        chai.expect(checkResult).to.be.not.ok;
-    });
-    it('should check creds', () => {
-        const XHRmockM = function myF() {};
-        const checkResult = useXHR(
-            {
-                XMLHttpRequest: XHRmockM,
-            } as unknown as Window,
-            opt,
-        );
-        chai.expect(checkResult).to.be.not.ok;
-    });
-    it('should check good opera conditions', () => {
-        class XHRmockM {
-            public withCredentials = false;
+    it('returns false if ctx has no XMLHttpRequest', () => {
+        const ctx = {} as Window;
 
-            public send() {}
-        }
-        const checkResult = useXHR(
-            {
-                XMLHttpRequest: XHRmockM,
-                location: {
-                    host: 'привет.рф:12',
-                },
-                opera: {
-                    version: () => '13.12',
-                },
-            } as unknown as Window,
-            opt,
-        );
-        chai.expect(checkResult).to.be.ok;
+        chai.expect(useXHR(ctx, opt)).to.eq(false);
     });
-    it('should check bad opera conditions', () => {
-        class XHRmockM {
-            public withCredentials = false;
 
-            public send() {}
-        }
-        const checkResult = useXHR(
-            {
-                XMLHttpRequest: XHRmockM,
-                location: {
-                    host: 'привет.рф:12',
-                },
-                opera: {
-                    version: () => '12.12',
-                },
-            } as unknown as Window,
-            opt,
-        );
-        chai.expect(checkResult).to.be.not.ok;
+    it('returns false if reading XMLHttpRequest throws', () => {
+        const ctx = {
+            get XMLHttpRequest() {
+                throw new Error('broken');
+            },
+        } as unknown as Window;
+
+        chai.expect(useXHR(ctx, opt)).to.eq(false);
     });
-    it('should send bad request', () => {
-        MockXHR.setBroken(true);
-        const request = useXHR(
-            {
-                location: {
-                    host: 'local:10202',
-                },
-                XMLHttpRequest: MockXHR,
-            } as unknown as Window,
-            opt,
-        ) as TransportFn;
-        const req = request('some', { debugStack: [] });
-        MockXHR.getInstance().resolve();
-        return req
-            .then(() => {
-                chai.assert(false);
-            })
-            .catch(() => {
-                chai.assert(true);
-            });
+
+    it('returns false if withCredentials is not supported', () => {
+        const xhr = {} as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = { XMLHttpRequest: xhrConstructorStub } as unknown as Window;
+
+        chai.expect(useXHR(ctx, opt)).to.eq(false);
     });
-    it('should send request', () => {
-        MockXHR.setBroken(false);
-        const request = useXHR(
-            {
-                location: {
-                    host: 'local:10202',
-                },
-                XMLHttpRequest: MockXHR,
-            } as unknown as Window,
-            opt,
-        ) as TransportFn;
-        parseStub.returns(resp);
 
-        const req = request('some', { debugStack: [] });
-        MockXHR.getInstance().resolve();
-        return req.then((r: any) => {
-            chai.expect(r).to.be.equal(null);
+    it('returns false in Opera 12 on a cyrillic host', () => {
+        const xhr = { withCredentials: true } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            location: { host: 'привет.рф' },
+            opera: { version: () => '12.12' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
 
-            const requestPromise = request('file://some.url', {
-                rHeaders: {
-                    one: '1',
-                },
-                wmode: true,
-                debugStack: [],
-            });
-            MockXHR.getInstance().resolve();
-            return requestPromise.then((res: any) => {
-                chai.expect(res).to.be.equal(resp);
-            });
-        });
+        chai.expect(useXHR(ctx, opt)).to.eq(false);
     });
-    it('should fail if no result with wmode', () => {
-        MockXHR.setBroken(false);
-        const request = useXHR(
-            {
-                location: {
-                    host: 'local:10202',
-                },
-                XMLHttpRequest: MockXHR,
-            } as unknown as Window,
-            opt,
-        ) as TransportFn;
-        const debugStack = ['x', 'h', 'r'];
 
-        parseStub.returns(null);
-        const requestPromise = request('file://some.url', {
-            wmode: true,
+    it('returns a transport outside Opera 12', () => {
+        const xhr = { withCredentials: true } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            location: { host: 'привет.рф' },
+            opera: { version: () => '13.12' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+
+        chai.expect(useXHR(ctx, opt)).to.be.a('function');
+    });
+
+    it('sends the request with verb, headers, credentials and body and resolves with the parsed response', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
             debugStack,
+            verb: 'POST',
+            rBody: someTestBody,
+            rHeaders: someTestHeaders,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            wmode: true,
         });
-        MockXHR.getInstance().resolve();
-        return requestPromise
-            .then(() => {
-                chai.assert.fail('Should not resolve');
-            })
-            .catch(() => {
-                const [actualDebugStack] = createKnownErrorStub.getCall(0).args;
-                chai.expect(debugStack).to.deep.eq(actualDebugStack);
-            });
+        mix(xhr, {
+            readyState: 4,
+            status: 200,
+            responseText: someTestResponseText,
+        });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+
+        chai.expect(await request).to.deep.eq(someTestResult);
+        sinon.assert.calledOnceWithExactly(
+            openStub,
+            'POST',
+            `${someTestUrl}?${REQUEST_MODE_KEY}=${WATCH_WMODE_JSON}&${someTestQueryString}`,
+            true,
+        );
+        sinon.assert.calledOnceWithExactly(
+            setRequestHeaderStub,
+            CONTENT_TYPE_HEADER,
+            'application/x-www-form-urlencoded',
+        );
+        sinon.assert.calledOnceWithExactly(sendStub, someTestBody);
+        chai.expect(xhr.withCredentials).to.eq(true);
+    });
+
+    it('resolves with null if wmode is not set', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+        });
+        mix(xhr, { readyState: 4, status: 200 });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+
+        chai.expect(await request).to.eq(null);
+        sinon.assert.calledOnceWithExactly(
+            openStub,
+            'GET',
+            `${someTestUrl}?${someTestQueryString}`,
+            true,
+        );
+    });
+
+    it('rejects with a known error if the status is not 200', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            wmode: true,
+        });
+        mix(xhr, {
+            readyState: 4,
+            status: 500,
+            responseText: someTestResponseText,
+        });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+    });
+
+    it('rejects with a known error if the response is not valid json', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            wmode: true,
+        });
+        mix(xhr, { readyState: 4, status: 200, responseText: 'not json' });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+    });
+
+    it('rejects with a known error if the parsed result is empty', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            wmode: true,
+        });
+        mix(xhr, { readyState: 4, status: 200, responseText: 'null' });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+    });
+
+    it('rejects with a known error if reading the response text throws', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+            get responseText() {
+                throw new Error('bad response');
+            },
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            wmode: true,
+        });
+        mix(xhr, { readyState: 4, status: 200 });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(knownError.message);
+    });
+
+    it('resolves with the raw text if returnRawResponse is set', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            returnRawResponse: true,
+        });
+        mix(xhr, { readyState: 4, status: 200, responseText: someTestText });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+
+        chai.expect(await request).to.eq(someTestText);
+    });
+
+    it('rejects with an http error if the status is not 200 and returnRawResponse is set', async () => {
+        const xhr = {
+            open: openStub,
+            setRequestHeader: setRequestHeaderStub,
+            send: sendStub,
+            withCredentials: false,
+        } as unknown as XMLHttpRequest;
+        xhrConstructorStub.returns(xhr);
+        const ctx = {
+            JSON,
+            location: { host: 'mc.yandex.ru' },
+            XMLHttpRequest: xhrConstructorStub,
+        } as unknown as Window;
+        const transport = useXHR(ctx, opt) as TransportFn;
+
+        const request = transport(someTestUrl, {
+            debugStack,
+            rQuery: { [COUNTER_ID_PARAM]: `${opt.id}` },
+            returnRawResponse: true,
+        });
+        mix(xhr, {
+            readyState: 4,
+            status: 500,
+            statusText: 'Server Error',
+            responseText: 'oops',
+        });
+        xhr.onreadystatechange!(new Event('readystatechange'));
+        const rejection = await request.then(
+            () => chai.assert.fail('The request must be rejected'),
+            (error: Error) => error,
+        );
+
+        chai.expect(rejection.message).to.eq(httpError.message);
     });
 });
